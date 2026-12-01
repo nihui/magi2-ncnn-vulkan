@@ -1,0 +1,23 @@
+#version 450
+layout(local_size_x=64) in;
+layout(binding=0) readonly buffer In { float projected[]; };
+layout(binding=1) readonly buffer B { float bias[]; };
+layout(binding=2) readonly buffer F { int timed[]; };
+layout(binding=3) readonly buffer Time { float time_values[]; };
+layout(binding=4) writeonly buffer Out { uint residual[]; };
+layout(push_constant) uniform parameter { int base; int rows; } p;
+uint bf16(float x) { uint n=floatBitsToUint(x);return (n+0x7fffu+((n>>16)&1u))>>16; }
+void main()
+{
+    int r=int(gl_GlobalInvocationID.y),i=int(gl_GlobalInvocationID.x);
+    if(r>=p.rows || i>=6144) return;
+    int c=2*i;
+    vec2 val;
+    if(c<64)
+    {
+        int t=timed[r]*64+c;
+        val=vec2(time_values[t],time_values[t+1]);
+    }
+    else val=vec2(projected[r*12288+c]+bias[c],projected[r*12288+c+1]+bias[c+1]);
+    residual[(p.base+r)*6144+i]=bf16(val.x)|(bf16(val.y)<<16);
+}

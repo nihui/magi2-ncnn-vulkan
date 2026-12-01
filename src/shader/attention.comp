@@ -1,0 +1,161 @@
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding=0) readonly buffer Q { uvec4 queries[]; };
+layout(binding=1) readonly buffer K { uvec4 keys[]; };
+layout(binding=2) readonly buffer V { uvec4 values[]; };
+#ifdef WINDOW
+layout(binding=3) readonly buffer Gates { uint gates[]; };
+layout(binding=5) readonly buffer Tiles { ivec4 tiles[]; };
+layout(binding=6) readonly buffer Ranges { ivec2 ranges[]; };
+#else
+layout(binding=3) readonly buffer Sinks { float sinks[]; };
+#endif
+layout(binding=4) writeonly buffer O { uvec4 output_values[]; };
+layout(push_constant) uniform parameter { int base; int rows; int heads; int query_offset; } p;
+
+shared uvec4 qtile[16][17];
+shared uvec4 tile[16][17];
+shared float scores[16][17];
+shared float previous[16];
+shared float maximum[16];
+shared float denominator[16];
+
+vec2 unpack_pair(uint v) { return uintBitsToFloat(uvec2(v << 16, v & 0xffff0000u)); }
+uint bf16(float x)
+{
+    uint n=floatBitsToUint(x);
+    return (n + 0x7fffu + ((n >> 16) & 1u)) >> 16;
+}
+float round_bf16(float x) { return uintBitsToFloat(bf16(x) << 16); }
+uint pack_pair(vec2 v) { return bf16(v.x) | (bf16(v.y) << 16); }
+float dot8(uvec4 a, uvec4 b)
+{
+    return dot(unpack_pair(a.x),unpack_pair(b.x)) + dot(unpack_pair(a.y),unpack_pair(b.y))
+         + dot(unpack_pair(a.z),unpack_pair(b.z)) + dot(unpack_pair(a.w),unpack_pair(b.w));
+}
+void main()
+{
+    int h = int(gl_WorkGroupID.y);
+#ifdef WINDOW
+    ivec4 span = tiles[gl_WorkGroupID.x];
+    int qstart = span.x, qend = qstart+span.y;
+    int kheads=8, kh=h/4;
+#else
+    int qstart = p.query_offset+int(gl_WorkGroupID.x)*16, qend=p.rows;
+    int kheads=p.heads, kh=h;
+#endif
+    int lane = int(gl_LocalInvocationIndex);
+    int qlocal = int(gl_LocalInvocationID.y)*2;
+    int klocal = int(gl_LocalInvocationID.x)*2;
+    for (int i=lane; i<256; i+=64)
+    {
+        int r=i/16, c=i%16;
+        qtile[r][c] = qstart+r < qend ? queries[((p.base+qstart+r)*p.heads+h)*16+c] : uvec4(0);
+    }
+    if (lane < 16)
+    {
+        maximum[lane] = -3.402823466e38;
+        denominator[lane] = 0.0;
+    }
+    vec4 accum[2][4];
+    for (int q=0; q<2; q++)
+        for (int c=0; c<4; c++) accum[q][c] = vec4(0);
+
+#ifdef WINDOW
+    for (int part=span.z;part<span.w;part++)
+    {
+        int begin=ranges[part].x,end=ranges[part].y;
+#else
+    {
+        int begin=p.base,end=p.base+p.rows;
+#endif
+    for (int first=begin; first<end; first+=16)
+    {
+        barrier();
+        for (int i=lane; i<256; i+=64)
+        {
+            int r=i/16, c=i%16;
+            tile[r][c] = first+r < end ? keys[((first+r)*kheads+kh)*16+c] : uvec4(0);
+        }
+        barrier();
+        vec4 logits = vec4(0);
+        for (int c=0; c<16; c++)
+        {
+            uvec4 a=qtile[qlocal][c], b=qtile[qlocal+1][c];
+            uvec4 k=tile[klocal][c], l=tile[klocal+1][c];
+            logits += vec4(dot8(a,k),dot8(a,l),dot8(b,k),dot8(b,l));
+        }
+        logits *= 0.08838834764831844;
+        scores[qlocal][klocal] = logits.x;
+        scores[qlocal][klocal+1] = logits.y;
+        scores[qlocal+1][klocal] = logits.z;
+        scores[qlocal+1][klocal+1] = logits.w;
+        barrier();
+        if (lane < 16)
+        {
+            int n=min(16,end-first);
+            float m=maximum[lane];
+            for (int j=0; j<n; j++) m=max(m,scores[lane][j]);
+            float scale=exp(maximum[lane]-m);
+            float sum=denominator[lane]*scale;
+            for (int j=0; j<16; j++)
+            {
+                float weight=j<n ? exp(scores[lane][j]-m) : 0.0;
+                scores[lane][j]=weight;
+                sum+=weight;
+            }
+            previous[lane]=scale;
+            maximum[lane]=m;
+            denominator[lane]=sum;
+        }
+        for (int i=lane; i<256; i+=64)
+        {
+            int r=i/16, c=i%16;
+            tile[r][c] = first+r < end ? values[((first+r)*kheads+kh)*16+c] : uvec4(0);
+        }
+        barrier();
+        for (int q=0; q<2; q++)
+            for (int c=0; c<4; c++) accum[q][c]*=previous[qlocal+q];
+        for (int j=0; j<16; j++)
+        {
+            for (int c=0; c<2; c++)
+            {
+                uvec4 raw=tile[j][klocal+c];
+                vec4 v0=vec4(unpack_pair(raw.x),unpack_pair(raw.y));
+                vec4 v1=vec4(unpack_pair(raw.z),unpack_pair(raw.w));
+                for (int q=0; q<2; q++)
+                {
+                    vec4 w=vec4(scores[qlocal+q][j]);
+                    accum[q][2*c]=fma(w,v0,accum[q][2*c]);
+                    accum[q][2*c+1]=fma(w,v1,accum[q][2*c+1]);
+                }
+            }
+        }
+    }
+    }
+    for (int q=0; q<2; q++)
+    {
+        int r=qlocal+q;
+        if (qstart+r>=qend) continue;
+        float sum=denominator[r];
+        // FA3 stores a BF16 output before its separate learned-sink correction.
+#ifdef WINDOW
+        float logit=unpack_pair(gates[(qstart+r)*16+h/2])[h%2];
+        float scale=1.0/(1.0+exp(-logit));
+#else
+        float lse=maximum[r]+log(sum);
+        float scale=1.0/(1.0+exp(sinks[h]-lse));
+#endif
+        for (int c=0; c<2; c++)
+        {
+            vec4 lo=accum[q][2*c]/sum, hi=accum[q][2*c+1]/sum;
+            for (int j=0; j<4; j++)
+            {
+                lo[j]=round_bf16(lo[j])*scale;
+                hi[j]=round_bf16(hi[j])*scale;
+            }
+            output_values[((p.base+qstart+r)*p.heads+h)*16+klocal+c] =
+                uvec4(pack_pair(lo.xy),pack_pair(lo.zw),pack_pair(hi.xy),pack_pair(hi.zw));
+        }
+    }
+}

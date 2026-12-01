@@ -1,0 +1,22 @@
+
+layout(binding=0) readonly buffer X { vec2 x[]; };
+layout(binding=1) readonly buffer W { vec2 w[]; };
+layout(binding=2) writeonly buffer O { uint y[]; };
+layout(push_constant) uniform parameter {int fp32;} p;
+shared float sums[64];
+void main()
+{
+    int r=int(gl_WorkGroupID.y), lane=int(gl_LocalInvocationID.x);
+    float s=0.;
+    for(int c=lane;c<2048;c+=64){vec2 v=x[r*2048+c];s+=dot(v,v);}
+    sums[lane]=s;barrier();
+    for(int n=32;n>0;n/=2){if(lane<n)sums[lane]+=sums[lane+n];barrier();}
+    float scale=inversesqrt(sums[0]/4096.+1e-6);
+    for(int c=lane;c<2048;c+=64)
+    {
+        int ix=r*2048+c;
+        vec2 v=(x[ix]*scale)*(1.+w[c]);
+        if(p.fp32==0) y[ix]=pack2(v);
+        else { y[2*ix]=floatBitsToUint(v.x);y[2*ix+1]=floatBitsToUint(v.y); }
+    }
+}

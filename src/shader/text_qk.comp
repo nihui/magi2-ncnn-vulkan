@@ -1,0 +1,35 @@
+
+layout(binding=0) readonly buffer Q { uint x[]; };
+layout(binding=1) readonly buffer W { float w[]; };
+layout(binding=2) writeonly buffer Y { uint y[]; };
+layout(push_constant) uniform parameter { int heads; int gated; } p;
+shared float sums[64];
+shared float normed[256];
+void main()
+{
+    int lane=int(gl_LocalInvocationID.x), h=int(gl_WorkGroupID.x), t=int(gl_WorkGroupID.y);
+    int base=(t*p.heads+h)*128;
+    int src=base*(1+p.gated);
+    vec2 a=unpack2(x[src+lane]),b=unpack2(x[src+64+lane]);
+    sums[lane]=dot(a,a)+dot(b,b);
+    barrier();
+    for (int n=32;n>0;n/=2)
+    {
+        if(lane<n) sums[lane]+=sums[lane+n];
+        barrier();
+    }
+    float factor=inversesqrt(sums[0]/256.+1e-6);
+    a=rb(a*factor*(1.+vec2(w[2*lane],w[2*lane+1])));
+    b=rb(b*factor*(1.+vec2(w[128+2*lane],w[129+2*lane])));
+    normed[2*lane]=a.x;normed[2*lane+1]=a.y;
+    barrier();
+    if(lane<32)
+    {
+        int dim=2*lane;
+        vec2 freqs=vec2(pow(1e7,-float(dim%32)/32.),pow(1e7,-float((dim+1)%32)/32.))*float(t);
+        vec2 other=vec2(normed[(dim+32)%64],normed[(dim+33)%64]);
+        if(dim<32) other=-other;
+        a=rb(rb(a*rb(cos(freqs)))+rb(other*rb(sin(freqs))));
+    }
+    y[base+lane]=pack2(a);y[base+64+lane]=pack2(b);
+}

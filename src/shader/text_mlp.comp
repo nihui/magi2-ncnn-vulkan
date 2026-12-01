@@ -1,0 +1,13 @@
+
+layout(binding=0) readonly buffer Gate { uint x[]; };
+layout(binding=1) readonly buffer Up { uint up[]; };
+layout(binding=2) writeonly buffer Y { uint y[]; };
+layout(push_constant) uniform parameter { int width; } p;
+void main()
+{
+    int i=int(gl_GlobalInvocationID.x);
+    if (i>=p.width) return;
+    i+=int(gl_WorkGroupID.y)*p.width;
+    vec2 a=unpack2(x[i]);
+    y[i]=pack2(rb(a/(1.+exp(-a)))*unpack2(up[i]));
+}

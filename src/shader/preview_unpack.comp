@@ -1,0 +1,35 @@
+#version 450
+layout(local_size_x=64) in;
+layout(binding=0) readonly buffer X { uint residual[]; };
+layout(binding=1) readonly buffer N { float norm[]; };
+layout(binding=2) writeonly buffer Y { float normalized[]; };
+layout(push_constant) uniform parameter { int base; int rows; } p;
+shared float sums[64];
+vec2 unpack_pair(uint n) { return uintBitsToFloat(uvec2(n<<16,n&0xffff0000u)); }
+void main()
+{
+    int r=int(gl_WorkGroupID.y),lane=int(gl_LocalInvocationID.x);
+    if(r>=p.rows) return;
+    int off=(p.base+r)*6144;
+    float ss=0;
+    for(int i=lane;i<6144;i+=64)
+    {
+        vec2 x=unpack_pair(residual[off+i]);
+        ss+=dot(x,x);
+    }
+    sums[lane]=ss;
+    barrier();
+    for(int s=32;s>0;s/=2)
+    {
+        if(lane<s) sums[lane]+=sums[lane+s];
+        barrier();
+    }
+    float scale=inversesqrt(sums[0]/12288.0+1e-6);
+    for(int i=lane;i<6144;i+=64)
+    {
+        vec2 x=unpack_pair(residual[off+i])*scale;
+        int c=i*2;
+        normalized[r*12288+c]=x.x*(norm[c]+1.0);
+        normalized[r*12288+c+1]=x.y*(norm[c+1]+1.0);
+    }
+}

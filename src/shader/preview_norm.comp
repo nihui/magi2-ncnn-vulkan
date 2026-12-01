@@ -1,0 +1,32 @@
+
+layout(binding=0) readonly buffer X { uint x[]; };
+layout(binding=1) readonly buffer W { float w[]; };
+layout(binding=2) writeonly buffer Y { uint y[]; };
+layout(push_constant) uniform parameter { int pairs; int rows; int video; int audio; int grouped; } p;
+shared float sums[64];
+void main()
+{
+    int r=row_id(), lane=int(gl_LocalInvocationID.x);
+    if (r>=p.rows) return;
+    int group=p.grouped*(int(r>=p.video)+int(r>=p.video+p.audio));
+    float sum=0.0;
+    for (int c=lane;c<p.pairs;c+=64)
+    {
+        vec2 z=unpack_pair(x[r*p.pairs+c]);
+        sum+=dot(z,z);
+    }
+    sums[lane]=sum;
+    barrier();
+    for (int s=32;s>0;s/=2)
+    {
+        if (lane<s) sums[lane]+=sums[lane+s];
+        barrier();
+    }
+    float scale=inversesqrt(sums[0]/float(2*p.pairs)+1e-6);
+    for (int c=lane;c<p.pairs;c+=64)
+    {
+        int ix=2*(group*p.pairs+c);
+        vec2 z=unpack_pair(x[r*p.pairs+c])*scale;
+        y[r*p.pairs+c]=pack_pair(z*(vec2(1.0)+vec2(w[ix],w[ix+1])));
+    }
+}

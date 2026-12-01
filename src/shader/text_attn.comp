@@ -1,0 +1,35 @@
+
+layout(binding=0) readonly buffer Q { uint q[]; };
+layout(binding=1) readonly buffer K { uint k[]; };
+layout(binding=2) readonly buffer V { uint v[]; };
+layout(binding=3) readonly buffer Gate { uint gate[]; };
+layout(binding=4) writeonly buffer Y { uint y[]; };
+layout(push_constant) uniform parameter { int rows; } p;
+shared float total[64];
+void main()
+{
+    int lane=int(gl_LocalInvocationID.x), h=int(gl_WorkGroupID.x), t=int(gl_WorkGroupID.y);
+    int base=(t*24+h)*128;
+    vec2 q0=unpack2(q[base+lane]),q1=unpack2(q[base+lane+64]);
+    float maximum=-3.402823e38, denom=0.;
+    vec2 o0=vec2(0.),o1=vec2(0.);
+    for(int j=0;j<=t;j++)
+    {
+        int ix=(j*4+h/6)*128+lane;
+        total[lane]=dot(q0,unpack2(k[ix]))+dot(q1,unpack2(k[ix+64]));
+        barrier();
+        for(int n=32;n>0;n/=2)
+        {
+            if(lane<n) total[lane]+=total[lane+n];
+            barrier();
+        }
+        float score=total[0]*0.0625, next=max(maximum,score);
+        float prev=exp(maximum-next),add=exp(score-next);
+        denom=denom*prev+add;maximum=next;
+        o0=o0*prev+add*unpack2(v[ix]);o1=o1*prev+add*unpack2(v[ix+64]);
+        barrier();
+    }
+    int g=base*2+128+lane;
+    y[base+lane]=pack2(rb(o0/denom)*rb(1./(1.+exp(-unpack2(gate[g])))));
+    y[base+lane+64]=pack2(rb(o1/denom)*rb(1./(1.+exp(-unpack2(gate[g+64])))));
+}

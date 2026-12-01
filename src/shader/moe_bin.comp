@@ -1,0 +1,43 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(binding = 0) buffer Meta { int meta[]; };
+layout(binding = 1) readonly buffer Ids { int expert_ids[]; };
+layout(binding = 2) writeonly buffer Map { int route_map[]; };
+layout(push_constant) uniform parameter { int head; int base; int rows; int first; int count; int op; } p;
+void main()
+{
+    int i = int(gl_GlobalInvocationID.x);
+    int stride = p.count + 1;
+    if (p.op == 0)
+    {
+        if (i < stride * 4) meta[i] = 0;
+        return;
+    }
+    if (p.op == 2)
+    {
+        if (i != 0) return;
+        int offset = 0;
+        int tile = 0;
+        for (int e = 0; e < p.count; e++)
+        {
+            meta[stride + e] = offset;
+            meta[2 * stride + e] = tile;
+            offset += meta[e];
+            tile += (meta[e] + 15) / 16;
+        }
+        meta[stride + p.count] = offset;
+        meta[2 * stride + p.count] = tile;
+        return;
+    }
+    if (i >= p.rows * 6) return;
+    int row = p.base + i / 6;
+    int e = expert_ids[(row * 12 + p.head) * 6 + i % 6] - p.first;
+    if (e < 0 || e >= p.count) return;
+    if (p.op == 1)
+        atomicAdd(meta[e], 1);
+    else
+    {
+        int slot = atomicAdd(meta[3 * stride + e], 1);
+        route_map[meta[stride + e] + slot] = i;
+    }
+}

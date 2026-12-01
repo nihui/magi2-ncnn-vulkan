@@ -1,0 +1,28 @@
+
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+layout(binding = 0) buffer Samples { sample_type samples[]; };
+layout(binding = 1) readonly buffer Coefficients { sample_type coefficients[]; };
+layout(push_constant) uniform parameter
+{
+    int w;
+    int h;
+    int c;
+    int cstep;
+} p;
+void main()
+{
+    const int x = int(gl_GlobalInvocationID.x);
+    const int y = int(gl_GlobalInvocationID.y);
+    const int c = int(gl_GlobalInvocationID.z);
+    if (x >= p.w || y >= p.h || c >= p.c)
+        return;
+
+    const int i = c * p.cstep + y * p.w + x;
+    const sample_type value = samples[i];
+    precise sample_type phase = value * coefficients[c];
+    const sample_type wave = sin(phase);
+    precise sample_type square = wave * wave;
+    precise sample_type periodic = square * coefficients[p.c + c];
+    precise sample_type result = value + periodic;
+    samples[i] = result;
+}

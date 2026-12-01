@@ -1,0 +1,74 @@
+#version 450
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+layout(binding = 0) readonly buffer Tokens { float token_values[]; };
+layout(binding = 1) readonly buffer Gate { vec4 weights[]; };
+layout(binding = 2) readonly buffer Bias { vec4 biases[]; };
+layout(binding = 3) writeonly buffer Indices { int indices[]; };
+layout(binding = 4) writeonly buffer Probabilities { float probabilities[]; };
+
+layout(push_constant) uniform parameter { int rows; } p;
+
+shared float features[256];
+shared float scores[256];
+shared float unbiased[256];
+shared int best[64];
+shared int selected[6];
+
+int higher(int a, int b)
+{
+    if (scores[a] == scores[b]) return min(a, b);
+    return scores[a] > scores[b] ? a : b;
+}
+
+void main()
+{
+    int row = int(gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x);
+    if (row >= p.rows) return;
+    int lane = int(gl_LocalInvocationID.x);
+    int head = int(gl_WorkGroupID.z);
+    int input_offset = (row * 12 + head) * 256;
+    for (int i = lane; i < 256; i += 64)
+        features[i] = token_values[input_offset + i];
+    barrier();
+
+    vec4 logits = vec4(0);
+    for (int i = 0; i < 256; i++)
+        logits = fma(vec4(features[i]), weights[(head * 256 + i) * 64 + lane], logits);
+    vec4 gate = 1.0 / (1.0 + exp(-logits));
+    vec4 choice = gate + biases[head * 64 + lane];
+    for (int j = 0; j < 4; j++)
+    {
+        scores[lane * 4 + j] = choice[j];
+        unbiased[lane * 4 + j] = gate[j];
+    }
+    barrier();
+
+    for (int k = 0; k < 6; k++)
+    {
+        int e = lane * 4;
+        best[lane] = higher(higher(e, e+1), higher(e+2, e+3));
+        barrier();
+        for (int stride = 32; stride > 0; stride >>= 1)
+        {
+            if (lane < stride) best[lane] = higher(best[lane], best[lane + stride]);
+            barrier();
+        }
+        if (lane == 0)
+        {
+            selected[k] = best[0];
+            scores[best[0]] = uintBitsToFloat(0xff800000u);
+        }
+        barrier();
+    }
+    if (lane == 0)
+    {
+        float total = 0.0;
+        for (int k = 0; k < 6; k++) total += unbiased[selected[k]];
+        int dst = (row * 12 + head) * 6;
+        for (int k = 0; k < 6; k++)
+        {
+            indices[dst + k] = selected[k];
+            probabilities[dst + k] = 4.9 * (unbiased[selected[k]] / max(total, 1e-12));
+        }
+    }
+}

@@ -1,0 +1,6 @@
+#version 450
+layout(local_size_x=64) in;
+vec2 unpack2(uint v) { return uintBitsToFloat(uvec2(v<<16,v&0xffff0000u)); }
+uint bf(float x) { uint u=floatBitsToUint(x); return (u+0x7fffu+((u>>16)&1u))>>16; }
+uint pack2(vec2 x) { return bf(x.x)|(bf(x.y)<<16); }
+float rounded(float x) { return uintBitsToFloat(bf(x)<<16); }

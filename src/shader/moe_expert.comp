@@ -1,0 +1,133 @@
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) readonly buffer Meta { int meta[]; };
+layout(binding = 1) readonly buffer Map { int route_map[]; };
+#if GATE
+layout(binding = 2) readonly buffer Input { float tokens[]; };
+layout(binding = 3) readonly buffer Gate { uint weight0[]; };
+layout(binding = 4) readonly buffer Up { uint weight1[]; };
+layout(binding = 5) writeonly buffer Hidden { uint hidden_out[]; };
+#else
+layout(binding = 2) readonly buffer Hidden { uint hidden_in[]; };
+layout(binding = 3) readonly buffer Down { uint weight0[]; };
+layout(binding = 4) readonly buffer Prob { float probabilities[]; };
+layout(binding = 5) writeonly buffer Slots { float slots[]; };
+#endif
+layout(push_constant) uniform parameter { int head; int base; int count; } p;
+shared float a[16][16];
+shared vec4 b0[16][8];
+#if GATE
+shared vec4 b1[16][8];
+#endif
+vec2 decode(uint v) { return uintBitsToFloat(uvec2(v << 16, v & 0xffff0000u)); }
+uint encode(float v)
+{
+    uint u = floatBitsToUint(v);
+    return (u + 0x7fffu + ((u >> 16) & 1u)) >> 16;
+}
+uint pack_pair(vec2 v) { return encode(v.x) | (encode(v.y) << 16); }
+vec4 bf16(vec4 v)
+{
+    uvec4 u = floatBitsToUint(v);
+    return uintBitsToFloat((u + 0x7fffu + ((u >> 16) & 1u)) & 0xffff0000u);
+}
+void main()
+{
+    int tile = int(gl_WorkGroupID.y);
+    int s = p.count + 1;
+    if (tile >= meta[2 * s + p.count]) return;
+    int low = 0;
+    int high = p.count;
+    while (high - low > 1)
+    {
+        int mid = (low + high) / 2;
+        if (meta[2 * s + mid] <= tile) low = mid;
+        else high = mid;
+    }
+    int offset = meta[s + low] + (tile - meta[2 * s + low]) * 16;
+    int end = meta[s + low + 1];
+    int col = int(gl_WorkGroupID.x) * 32 + int(gl_LocalInvocationID.x) * 4;
+    int lx = int(gl_LocalInvocationID.x);
+    int ly = int(gl_LocalInvocationID.y);
+    int row0 = offset + ly;
+    int row1 = row0 + 8;
+    int slot0 = row0 < end ? route_map[row0] : 0;
+    int slot1 = row1 < end ? route_map[row1] : 0;
+#if GATE
+    const int kdim = 256;
+    const int ndim = 1280;
+    // Keep the checkpoint arithmetic order before rounding the activated gate to BF16.
+    precise vec4 v0 = vec4(0), v1 = vec4(0);
+#else
+    const int kdim = 1280;
+    const int ndim = 256;
+#endif
+    precise vec4 u0 = vec4(0), u1 = vec4(0);
+    for (int k = 0; k < kdim; k += 16)
+    {
+        int c = k + lx * 2;
+#if GATE
+        int i0 = ((p.base + slot0 / 6) * 12 + p.head) * kdim + c;
+        int i1 = ((p.base + slot1 / 6) * 12 + p.head) * kdim + c;
+        a[ly][lx*2] = tokens[i0];
+        a[ly][lx*2+1] = tokens[i0+1];
+        a[ly+8][lx*2] = tokens[i1];
+        a[ly+8][lx*2+1] = tokens[i1+1];
+#else
+        vec2 x0 = row0 < end ? decode(hidden_in[(row0 * kdim + c)/2]) : vec2(0);
+        vec2 x1 = row1 < end ? decode(hidden_in[(row1 * kdim + c)/2]) : vec2(0);
+        a[ly][lx*2] = x0.x;
+        a[ly][lx*2+1] = x0.y;
+        a[ly+8][lx*2] = x1.x;
+        a[ly+8][lx*2+1] = x1.y;
+#endif
+        for (int j = ly; j < 16; j += 8)
+        {
+            int wb = ((low * kdim + k + j) * ndim + col) / 2;
+            b0[j][lx] = vec4(decode(weight0[wb]), decode(weight0[wb+1]));
+#if GATE
+            b1[j][lx] = vec4(decode(weight1[wb]), decode(weight1[wb+1]));
+#endif
+        }
+        barrier();
+        for (int j = 0; j < 16; j++)
+        {
+            u0 = fma(vec4(a[ly][j]), b0[j][lx], u0);
+            u1 = fma(vec4(a[ly+8][j]), b0[j][lx], u1);
+#if GATE
+            v0 = fma(vec4(a[ly][j]), b1[j][lx], v0);
+            v1 = fma(vec4(a[ly+8][j]), b1[j][lx], v1);
+#endif
+        }
+        barrier();
+    }
+#if GATE
+    u0 = min(u0, vec4(7));
+    u1 = min(u1, vec4(7));
+    u0 = (u0 * (1.0 / (1.0 + exp(-1.702 * u0)))) * (clamp(v0,-7.0,7.0)+1.0);
+    u1 = (u1 * (1.0 / (1.0 + exp(-1.702 * u1)))) * (clamp(v1,-7.0,7.0)+1.0);
+    if (row0 < end)
+    {
+        int index = (row0 * ndim + col) / 2;
+        hidden_out[index] = pack_pair(u0.xy);
+        hidden_out[index+1] = pack_pair(u0.zw);
+    }
+    if (row1 < end)
+    {
+        int index = (row1 * ndim + col) / 2;
+        hidden_out[index] = pack_pair(u1.xy);
+        hidden_out[index+1] = pack_pair(u1.zw);
+    }
+#else
+    if (row0 < end)
+    {
+        u0 = bf16(u0 * probabilities[((p.base + slot0/6)*12 + p.head)*6 + slot0%6]);
+        for (int j = 0; j < 4; j++) slots[slot0 * ndim + col + j] = u0[j];
+    }
+    if (row1 < end)
+    {
+        u1 = bf16(u1 * probabilities[((p.base + slot1/6)*12 + p.head)*6 + slot1%6]);
+        for (int j = 0; j < 4; j++) slots[slot1 * ndim + col + j] = u1[j];
+    }
+#endif
+}

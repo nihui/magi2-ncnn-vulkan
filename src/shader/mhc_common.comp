@@ -1,0 +1,13 @@
+
+layout(local_size_x = 64) in;
+layout(binding = 0) readonly buffer Residual { uint residual[]; };
+layout(push_constant) uniform parameter { int rows; int pairs; int video; int audio; int multimodal; } p;
+int row_id() { return int(gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x); }
+vec2 unpack_pair(uint x) { return uintBitsToFloat(uvec2(x << 16, x & 0xffff0000u)); }
+uint bf16(float x)
+{
+    uint bits = floatBitsToUint(x);
+    return (bits + 0x7fffu + ((bits >> 16) & 1u)) >> 16;
+}
+float round_bf16(float x) { return uintBitsToFloat(bf16(x) << 16); }
+uint pack_pair(vec2 v) { return bf16(v.x) | (bf16(v.y) << 16); }

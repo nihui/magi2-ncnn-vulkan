@@ -1,0 +1,54 @@
+
+layout(binding=0) readonly buffer In { uint data[]; };
+layout(binding=1) readonly buffer QNorm { float qw[]; };
+layout(binding=2) readonly buffer KNorm { float kw[]; };
+layout(binding=3) readonly buffer Rope { float rope[]; };
+layout(binding=4) readonly buffer Order { int perm[]; };
+layout(binding=5) writeonly buffer Q { uint q[]; };
+layout(binding=6) writeonly buffer K { uint k[]; };
+layout(binding=7) writeonly buffer V { uint v[]; };
+layout(push_constant) uniform parameter { int rows; int heads; int rot; int video; int audio; int grouped; } p;
+shared vec2 sums[64];
+shared float qt[128], kt[128];
+void main()
+{
+    int r=row_id(), lane=int(gl_LocalInvocationID.x), head=int(gl_WorkGroupID.x);
+    if (r>=p.rows) return;
+    int orig=perm[r];
+    int width=p.heads*64;
+    int i=(r*3*p.heads+head)*64+lane;
+    int o=(orig*p.heads+head)*64+lane;
+    int group=p.grouped*(int(r>=p.video)+int(r>=p.video+p.audio));
+    vec2 xq=unpack_pair(data[i]), xk=unpack_pair(data[i+width]);
+    sums[lane]=vec2(dot(xq,xq),dot(xk,xk));
+    barrier();
+    for (int s=32;s>0;s/=2)
+    {
+        if (lane<s) sums[lane]+=sums[lane+s];
+        barrier();
+    }
+    vec2 scale=inversesqrt(sums[0]/128.0+vec2(1e-6));
+    for (int j=0;j<2;j++)
+    {
+        int c=2*lane+j;
+        qt[c]=(xq[j]*scale.x)*(1.0+qw[group*128+c]);
+        kt[c]=(xk[j]*scale.y)*(1.0+kw[group*128+c]);
+    }
+    barrier();
+    vec2 oq,ok;
+    for (int j=0;j<2;j++)
+    {
+        int c=2*lane+j;
+        oq[j]=qt[c];ok[j]=kt[c];
+        if (c<p.rot)
+        {
+            int halfdim=p.rot/2, pos=c%halfdim;
+            int other=c<halfdim ? c+halfdim : c-halfdim;
+            float sn=rope[orig*p.rot+pos]*(c<halfdim ? -1.0 : 1.0);
+            float cs=rope[orig*p.rot+halfdim+pos];
+            oq[j]=qt[c]*cs+qt[other]*sn;
+            ok[j]=kt[c]*cs+kt[other]*sn;
+        }
+    }
+    q[o]=pack_pair(oq); k[o]=pack_pair(ok); v[o]=data[i+2*width];
+}

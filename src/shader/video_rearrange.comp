@@ -1,0 +1,28 @@
+
+layout(binding=0) readonly buffer X { uvec2 x[]; };
+layout(binding=1) writeonly buffer Y { uint y[]; };
+layout(push_constant) uniform parameter
+{
+    int w;int h;int d;int stride;int ow;int oh;int od;int outstride;int groups;int mode;int skip;
+} p;
+void main()
+{
+    int i=index1(), g=int(gl_WorkGroupID.z);
+    if (i>=p.ow*p.oh*p.od) return;
+    int ox=i%p.ow, oy=(i/p.ow)%p.oh, ot=i/(p.ow*p.oh);
+    int ix=ox,iy=oy,it=ot,ig=g;
+    if (p.mode==0)
+    {
+        it=(ot+p.skip)/2;
+        ig=g+((ot+p.skip)%2)*p.groups;
+    }
+    else { ix=ox/2;iy=oy/2; }
+    uvec2 v=x[ig*p.stride+(it*p.h+iy)*p.w+ix];
+    int dst=g*p.outstride+i;
+    if (p.mode==2)
+        y[dst]=floatBitsToUint(unpack4(v)[(ox%2)*2+(oy%2)]);
+    else
+    {
+        y[2*dst]=v.x;y[2*dst+1]=v.y;
+    }
+}

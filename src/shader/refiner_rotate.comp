@@ -1,0 +1,40 @@
+
+layout(binding=0) readonly buffer X { uint x[]; };
+layout(binding=1) readonly buffer QN { float qw[]; };
+layout(binding=2) readonly buffer KN { float kw[]; };
+layout(binding=3) readonly buffer Rope { float rope[]; };
+layout(binding=4) writeonly buffer Q { uint q[]; };
+layout(binding=5) writeonly buffer K { uint k[]; };
+layout(binding=6) writeonly buffer V { uint v[]; };
+layout(push_constant) uniform parameter {int row;int head_start;} p;
+shared float buf[128],sums[64];
+void main()
+{
+    int r=int(gl_WorkGroupID.y), which=p.head_start+int(gl_WorkGroupID.x),lane=int(gl_LocalInvocationID.x);
+    bool is_query=which<32;
+    int h=is_query ? which : which-32;
+    vec2 z=unpack2(x[r*3072+which*64+lane]);
+    sums[lane]=dot(z,z);barrier();
+    for(int n=32;n>0;n/=2){if(lane<n)sums[lane]+=sums[lane+n];barrier();}
+    float scale=inversesqrt(sums[0]/128.+1e-6);
+    for(int j=0;j<2;j++){int c=2*lane+j;buf[c]=(z[j]*scale)*(1.+(is_query?qw[c]:kw[c]));}
+    barrier();
+    for(int j=0;j<2;j++)
+    {
+        int c=2*lane+j;
+        z[j]=buf[c];
+        if(c<96)
+        {
+            int pos=c%48;
+            float sn=rope[r*96+pos]*(c<48?-1.:1.);
+            z[j]=buf[c]*rope[r*96+48+pos]+buf[(c+48)%96]*sn;
+        }
+    }
+    if(is_query) q[(r*32+h)*64+lane]=pack2(z);
+    else
+    {
+        int dest=((r+p.row)*8+h)*64+lane;
+        k[dest]=pack2(z);
+        v[dest]=x[r*3072+(40+h)*64+lane];
+    }
+}

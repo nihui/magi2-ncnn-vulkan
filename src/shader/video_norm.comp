@@ -1,0 +1,23 @@
+
+layout(binding=0) readonly buffer X { uvec2 x[]; };
+layout(binding=1) writeonly buffer Y { uvec2 y[]; };
+layout(push_constant) uniform parameter { int voxels; int groups; int stride; int activation; float eps; } p;
+void main()
+{
+    int i=index1();
+    if (i>=p.voxels) return;
+    float s=0.0;
+    for (int g=0;g<p.groups;g++)
+    {
+        vec4 v=unpack4(x[g*p.stride+i]);
+        s+=dot(v,v);
+    }
+    float norm=inversesqrt(s/float(4*p.groups)+p.eps);
+    for (int g=0;g<p.groups;g++)
+    {
+        vec4 v=unpack4(pack4(unpack4(x[g*p.stride+i])*norm));
+        if(p.activation==1) v=v/(1.0+exp(-v));
+        if(p.activation==2) v=max(v,vec4(0));
+        y[g*p.stride+i]=pack4(v);
+    }
+}

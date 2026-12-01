@@ -1,0 +1,32 @@
+
+layout(binding=0) readonly buffer A { uint a[]; };
+layout(binding=1) readonly buffer B { uint b[]; };
+layout(binding=2) readonly buffer Perm { int perm[]; };
+layout(binding=3) writeonly buffer Y { uint y[]; };
+layout(push_constant) uniform parameter { int op; int src; int dst; int rows; int aw; int bw; int ow; } p;
+float swiglu(uint word)
+{
+    vec2 z=unpack_pair(word);
+    float g=min(z.x,7.0);
+    return (g/(1.0+exp(-1.702*g))) * (clamp(z.y,-7.0,7.0)+1.0);
+}
+void main()
+{
+    int i=int(gl_GlobalInvocationID.x);
+    int r=row_id();
+    if (i>=p.ow || r>=p.rows) return;
+    int sr=r+p.src;
+    int oa=(r+p.dst)*p.ow+i;
+    if (p.op==0) y[oa]=a[sr*p.aw+i];
+    if (p.op==1) y[oa]=pack_pair(unpack_pair(a[sr*p.aw+i])+unpack_pair(b[sr*p.bw+i]));
+    if (p.op==2) y[oa]=pack_pair(vec2(swiglu(a[sr*p.aw+i*2]),swiglu(a[sr*p.aw+i*2+1])));
+    if (p.op==3) y[oa]=floatBitsToUint(unpack_pair(a[sr*p.aw+i/2])[i%2]);
+    if (p.op==4) y[oa]=pack_pair(uintBitsToFloat(uvec2(a[sr*p.aw+2*i],a[sr*p.aw+2*i+1])));
+    if (p.op==5)
+    {
+        int head=i/64;
+        float g=unpack_pair(b[sr*p.bw+head/2])[head%2];
+        float gate=round_bf16(1.0/(1.0+exp(-g)));
+        y[oa]=pack_pair(unpack_pair(a[perm[sr]*p.aw+i])*gate);
+    }
+}

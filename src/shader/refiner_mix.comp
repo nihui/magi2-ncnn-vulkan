@@ -1,0 +1,12 @@
+
+layout(binding=0) readonly buffer X { float x[]; };
+layout(binding=1) readonly buffer B { uint b[]; };
+layout(binding=2) writeonly buffer O { float y[]; };
+layout(push_constant) uniform parameter { int mode; } p;
+void main()
+{
+    int c=int(gl_GlobalInvocationID.x), i=int(gl_WorkGroupID.y)*4096+c;
+    float v=p.mode==0 ? uintBitsToFloat(b[c]) : unpack2(b[i/2])[i%2];
+    v+=x[i];
+    y[i]=p.mode==2 ? v : rounded(v);
+}

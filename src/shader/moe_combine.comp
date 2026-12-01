@@ -1,0 +1,31 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(binding = 0) readonly buffer Slots { vec4 slots[]; };
+layout(binding = 1) readonly buffer Ids { int ids[]; };
+layout(binding = 2) writeonly buffer Out { vec4 output_values[]; };
+layout(push_constant) uniform parameter { int head; int base; } p;
+void main()
+{
+    int row = int(gl_WorkGroupID.y);
+    int col = int(gl_LocalInvocationID.x);
+    // Deterministic scatter in the checkpoint implementation visits experts in ID order.
+    int order[6];
+    int id_base = ((p.base + row)*12+p.head)*6;
+    for (int k = 0; k < 6; k++)
+    {
+        int j = k;
+        while (j > 0 && ids[id_base+order[j-1]] > ids[id_base+k])
+        {
+            order[j] = order[j-1];
+            --j;
+        }
+        order[j] = k;
+    }
+    vec4 sum = vec4(0);
+    for (int j = 0; j < 6; j++)
+    {
+        uvec4 bits = floatBitsToUint(sum + slots[(row*6+order[j])*64+col]);
+        sum = uintBitsToFloat((bits + 0x7fffu + ((bits >> 16) & 1u)) & 0xffff0000u);
+    }
+    output_values[((p.base+row)*12+p.head)*64+col] = sum;
+}

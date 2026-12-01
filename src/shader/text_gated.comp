@@ -1,0 +1,22 @@
+
+layout(binding=0) readonly buffer X { uint x[]; };
+layout(binding=1) readonly buffer Z { uint z[]; };
+layout(binding=2) readonly buffer W { float w[]; };
+layout(binding=3) writeonly buffer Y { uint y[]; };
+layout(push_constant) uniform parameter { int rows; } p;
+shared float sums[64];
+void main()
+{
+    int t=int(gl_WorkGroupID.y),h=int(gl_WorkGroupID.x),lane=int(gl_LocalInvocationID.x);
+    int i=t*3072+h*64+lane;
+    vec2 v=unpack2(x[i]),gate=unpack2(z[i]);
+    sums[lane]=dot(v,v);
+    barrier();
+    for(int n=32;n>0;n/=2)
+    {
+        if(lane<n) sums[lane]+=sums[lane+n];
+        barrier();
+    }
+    v=rb(rb(v*inversesqrt(sums[0]/128.+1e-6))*vec2(w[2*lane],w[2*lane+1]));
+    y[i]=pack2(v*(gate/(1.+exp(-gate))));
+}

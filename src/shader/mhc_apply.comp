@@ -1,0 +1,30 @@
+
+layout(binding = 1) readonly buffer Coeff { float coeff[]; };
+layout(binding = 2) writeonly buffer Result { uint result[]; };
+#if POST
+layout(binding = 3) readonly buffer Branch { uint branch[]; };
+#endif
+void main()
+{
+    int row = row_id();
+    if (row >= p.rows) return;
+    int lane = int(gl_LocalInvocationID.x);
+    for (int c = lane; c < p.pairs; c += 64)
+    {
+        vec2 x[4];
+        for (int i = 0; i < 4; i++) x[i] = unpack_pair(residual[(row*4+i)*p.pairs+c]);
+#if POST
+        vec2 y = unpack_pair(branch[row*p.pairs+c]);
+        for (int i = 0; i < 4; i++)
+        {
+            vec2 v = vec2(0);
+            for (int j = 0; j < 4; j++)
+                v = fma(vec2(coeff[row*24+8+i*4+j]), x[j], v);
+            result[(row*4+i)*p.pairs+c] = pack_pair(fma(vec2(coeff[row*24+4+i]), y, v));
+        }
+#else
+        for (int i = 0; i < 4; i++) x[i] *= coeff[row*24+i];
+        result[row*p.pairs+c] = pack_pair((x[0]+x[2]) + (x[1]+x[3]));
+#endif
+    }
+}

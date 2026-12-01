@@ -1,0 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <windows.h>
+
+1 RT_MANIFEST "magi2.manifest"

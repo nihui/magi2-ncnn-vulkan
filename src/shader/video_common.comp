@@ -1,0 +1,8 @@
+#version 450
+layout(local_size_x=64) in;
+vec2 unpack_pair(uint v) { return uintBitsToFloat(uvec2(v<<16,v&0xffff0000u)); }
+vec4 unpack4(uvec2 v) { return vec4(unpack_pair(v.x),unpack_pair(v.y)); }
+uint bf16(float x) { uint u=floatBitsToUint(x); return (u+0x7fffu+((u>>16)&1u))>>16; }
+uint pack_pair(vec2 x) { return bf16(x.x)|(bf16(x.y)<<16); }
+uvec2 pack4(vec4 x) { return uvec2(pack_pair(x.xy),pack_pair(x.zw)); }
+int index1() { return int(gl_WorkGroupID.y*gl_NumWorkGroups.x*64u+gl_GlobalInvocationID.x); }

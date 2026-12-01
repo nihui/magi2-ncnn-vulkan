@@ -1,0 +1,15 @@
+
+layout(binding=0) readonly buffer X { uint x[]; };
+layout(binding=1) readonly buffer W { float w[]; };
+layout(binding=2) writeonly buffer Y { uint y[]; };
+layout(push_constant) uniform parameter { int rows; } p;
+void main()
+{
+    int t=int(gl_WorkGroupID.y), i=int(gl_GlobalInvocationID.x);
+    if (t>=p.rows || i>=5120) return;
+    vec2 v=vec2(0.);
+    for (int j=0;j<4;j++)
+        if (t+j>=3) v+=unpack2(x[(t+j-3)*5120+i])*vec2(w[8*i+j],w[8*i+4+j]);
+    v=rb(v);
+    y[t*5120+i]=pack2(v/(1.+exp(-v)));
+}

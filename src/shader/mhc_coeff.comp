@@ -1,0 +1,85 @@
+
+layout(binding = 1) readonly buffer Norm { float norm[]; };
+layout(std430, binding = 2) readonly buffer Phi { vec4 phi[]; };
+layout(binding = 3) readonly buffer Affine { float params[]; };
+layout(binding = 4) writeonly buffer Coeff { float coeff[]; };
+shared float squares[64];
+shared vec4 partial_sums[6][64];
+
+void main()
+{
+    int row = row_id();
+    if (row >= p.rows) return;
+    int lane = int(gl_LocalInvocationID.x);
+    int pairs = 4 * p.pairs;
+    int base = row * pairs;
+    int group = p.multimodal * (int(row >= p.video) + int(row >= p.video + p.audio));
+    int offset = group * 2 * pairs;
+
+    float sum = 0.0;
+    for (int i = lane; i < pairs; i += 64)
+    {
+        vec2 x = unpack_pair(residual[base + i]);
+        sum += dot(x, x);
+    }
+    squares[lane] = sum;
+    barrier();
+    for (int stride = 32; stride > 0; stride /= 2)
+    {
+        if (lane < stride) squares[lane] += squares[lane + stride];
+        barrier();
+    }
+    float inv_rms = inversesqrt(squares[0] / float(2 * pairs) + 1e-6);
+    vec4 acc[6];
+    for (int j = 0; j < 6; j++) acc[j] = vec4(0);
+    for (int i = lane; i < pairs; i += 64)
+    {
+        vec2 x = unpack_pair(residual[base + i]) * inv_rms;
+        x *= 1.0 + vec2(norm[offset + 2*i], norm[offset + 2*i + 1]);
+        for (int j = 0; j < 6; j++)
+        {
+            acc[j] = fma(vec4(x.x), phi[(2*i)*6+j], acc[j]);
+            acc[j] = fma(vec4(x.y), phi[(2*i+1)*6+j], acc[j]);
+        }
+    }
+    for (int j = 0; j < 6; j++) partial_sums[j][lane] = acc[j];
+    barrier();
+    for (int stride = 32; stride > 0; stride /= 2)
+    {
+        if (lane < stride)
+            for (int j = 0; j < 6; j++)
+                partial_sums[j][lane] += partial_sums[j][lane + stride];
+        barrier();
+    }
+    if (lane != 0) return;
+    float scale = inversesqrt(float(2 * pairs));
+    float z[16];
+    float maximum = -3.402823466e38;
+    for (int i = 0; i < 24; i++)
+    {
+        int k = int(i >= 4) + int(i >= 8);
+        float v = fma(params[k] * scale, partial_sums[i/4][0][i%4], params[3+i]);
+        if (i < 8)
+            coeff[row*24+i] = round_bf16(float(1 + k) / (1.0 + exp(-v)));
+        else
+        {
+            z[i-8] = v;
+            maximum = max(maximum, v);
+        }
+    }
+    for (int i = 0; i < 16; i++) z[i] = exp(z[i] - maximum);
+    for (int n = 0; n < 20; n++)
+    {
+        for (int j = 0; j < 4; j++)
+        {
+            float s = ((z[j]+z[8+j]) + (z[4+j]+z[12+j])) + 1e-12;
+            for (int i = j; i < 16; i += 4) z[i] /= s;
+        }
+        for (int i = 0; i < 16; i += 4)
+        {
+            float s = ((z[i]+z[i+2]) + (z[i+1]+z[i+3])) + 1e-12;
+            for (int j = 0; j < 4; j++) z[i+j] /= s;
+        }
+    }
+    for (int i = 0; i < 16; i++) coeff[row*24+8+i] = round_bf16(z[i]);
+}

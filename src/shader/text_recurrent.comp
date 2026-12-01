@@ -1,0 +1,50 @@
+
+layout(binding=0) readonly buffer QK { uint qk[]; };
+layout(binding=1) readonly buffer V { uint val[]; };
+layout(binding=2) readonly buffer A { uint a[]; };
+layout(binding=3) readonly buffer B { uint b[]; };
+layout(binding=4) readonly buffer LogA { float loga[]; };
+layout(binding=5) readonly buffer Dt { float dt[]; };
+layout(binding=6) writeonly buffer Y { uint y[]; };
+layout(push_constant) uniform parameter { int rows; } p;
+shared float q[128], k[128], pair_out[64];
+shared float decay, beta;
+void main()
+{
+    int vh=int(gl_WorkGroupID.y), lane=int(gl_LocalInvocationID.x), dim=int(gl_WorkGroupID.x)*64+lane;
+    int qh=vh/3;
+    float state[128];
+    for(int d=0;d<128;d++) state[d]=0.;
+    for(int t=0;t<p.rows;t++)
+    {
+        vec2 qv=unpack2(qk[t*2048+qh*64+lane])*0.0883883476483;
+        vec2 kv=unpack2(qk[t*2048+1024+qh*64+lane]);
+        q[2*lane]=qv.x;q[2*lane+1]=qv.y;k[2*lane]=kv.x;k[2*lane+1]=kv.y;
+        if(lane==0)
+        {
+            float s=unpack2(a[t*24+vh/2])[vh%2]+dt[vh];
+            decay=exp(-exp(loga[vh])*(max(s,0.)+log(1.+exp(-abs(s)))));
+            float bias=unpack2(b[t*24+vh/2])[vh%2];
+            beta=rb(1./(1.+exp(-bias)));
+        }
+        barrier();
+        float v=unpack2(val[t*5120+2048+vh*64+dim/2])[dim%2];
+        float mem=0.;
+        for(int d=0;d<128;d++)
+        {
+            state[d]*=decay;
+            mem+=state[d]*k[d];
+        }
+        float delta=(v-mem)*beta;
+        float outv=0.;
+        for(int d=0;d<128;d++)
+        {
+            state[d]+=k[d]*delta;
+            outv+=state[d]*q[d];
+        }
+        pair_out[lane]=outv;
+        barrier();
+        if(lane%2==0) y[t*3072+vh*64+dim/2]=pack2(vec2(pair_out[lane],pair_out[lane+1]));
+        barrier();
+    }
+}

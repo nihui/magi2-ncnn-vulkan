@@ -1,0 +1,20 @@
+
+layout(binding=0) readonly buffer X { uint x[]; };
+layout(binding=1) writeonly buffer Y { uint y[]; };
+layout(push_constant) uniform parameter { int rows; } p;
+shared float sums[64];
+void main()
+{
+    int t=int(gl_WorkGroupID.y), h=int(gl_WorkGroupID.x), lane=int(gl_LocalInvocationID.x);
+    int i=h*64+lane;
+    vec2 v=unpack2(x[t*5120+i]);
+    vec2 sq=rb(v*v);
+    sums[lane]=sq.x+sq.y;
+    barrier();
+    for(int n=32;n>0;n/=2)
+    {
+        if(lane<n) sums[lane]+=sums[lane+n];
+        barrier();
+    }
+    y[t*2048+i]=pack2(v*rb(inversesqrt(rb(rb(sums[0])+1e-6))));
+}
